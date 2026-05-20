@@ -1,0 +1,303 @@
+using System.Collections.Generic;
+using UnityEngine;
+using TMPro;
+using System.Text.RegularExpressions;
+
+public class RealTimeECGControllerV9 : MonoBehaviour
+{
+    [Header("Animation Controllers")]
+    public Animator leftAtriumAnimator;
+    public Animator rightAtriumAnimator;
+    public Animator leftVentricleAnimator;
+    public Animator rightVentricleAnimator;
+    public Animator aortaAnimator;
+    public Animator inferiorVenaCavaAnimator;
+    public Animator myocardiumAnimator;
+    public Animator pulmonaryArterialSystemAnimator;
+
+    [Header("Vital Signs Source")]
+    public TMP_Text heartRateText;
+    public TMP_Text abpSysText;
+    public TMP_Text abpDiasText;
+    public TMP_Text spo2Text;
+
+    [Header("ECG Data")]
+    public TextAsset ecgDataFile;
+    private List<float> ecgSignal = new List<float>();
+    private List<float> timeStamps = new List<float>();
+    private int currentSample = 0;
+
+    [Header("Detection Parameters")]
+    public float samplingRate = 125.0f;
+    public float dynamicThreshold = 0.5f;
+    public float pWaveWindow = 0.2f;
+    public float qrsWindow = 0.05f;
+    public float tWaveWindow = 0.3f;
+    public float minWaveAmplitude = 0.1f; 
+
+    [Header("Cardiac Cycle")]
+    public float systoleDuration = 0.3f;
+    public float diastoleDuration = 0.5f;
+
+    private float lastRPeakTime = -1f;
+    private float heartRate = 60.0f;
+    private float systolicBP = 120.0f;
+    private float diastolicBP = 80.0f;
+    private float spo2 = 98.0f;
+
+    private const float normalSpeed = 0.36f;
+    private const float tachycardiaMultiplier = 2f;
+    private const float bradycardiaSpeed = 0.18f;
+
+    private void Start()
+    {
+        ParseECGData();
+        InvokeRepeating(nameof(ProcessECGSignal), 0f, 1f / samplingRate);
+        InitializeAnimatorLayerWeights();
+    }
+
+    private void ParseECGData()
+    {
+        if (ecgDataFile == null)
+        {
+           
+            return;
+        }
+
+        string[] lines = ecgDataFile.text.Split('\n');
+        foreach (string line in lines)
+        {
+            string[] values = line.Split(',');
+            if (values.Length >= 2 && float.TryParse(values[0], out float time) && float.TryParse(values[1], out float ecgValue))
+            {
+                timeStamps.Add(time);
+                ecgSignal.Add(ecgValue);
+            }
+        }
+        
+    }
+
+    private void InitializeAnimatorLayerWeights()
+    {
+        Animator[] animators = {
+            leftAtriumAnimator, rightAtriumAnimator, leftVentricleAnimator,
+            rightVentricleAnimator, aortaAnimator, inferiorVenaCavaAnimator,
+            myocardiumAnimator, pulmonaryArterialSystemAnimator
+        };
+
+        foreach (Animator animator in animators)
+        {
+            if (animator != null)
+            {
+                for (int i = 0; i < animator.layerCount; i++)
+                {
+                    animator.SetLayerWeight(i, 1.0f);
+                }
+            }
+        }
+    }
+
+    private void ProcessECGSignal()
+    {
+        if (currentSample >= ecgSignal.Count)
+        {
+            CancelInvoke(nameof(ProcessECGSignal));
+            
+            return;
+        }
+
+        float currentTime = timeStamps[currentSample];
+        float currentAmplitude = ecgSignal[currentSample];
+        dynamicThreshold = Mathf.Lerp(dynamicThreshold, currentAmplitude, 0.01f);
+
+        if (currentAmplitude > dynamicThreshold)
+        {
+            if (lastRPeakTime > 0)
+            {
+                float rrInterval = currentTime - lastRPeakTime;
+                heartRate = 60.0f / rrInterval;
+
+                if (ValidateRRInterval(rrInterval))
+                {
+                    systoleDuration = Mathf.Clamp(0.3f * (60f / heartRate), 0.2f, 0.4f);
+                    diastoleDuration = Mathf.Clamp(0.5f * (60f / heartRate), 0.3f, 0.7f);
+                    AdjustAnimatorSpeeds();
+                    DetectAndTriggerWaves(currentTime);
+                }
+            }
+            lastRPeakTime = currentTime;
+        }
+
+        ReadVitalSigns();
+        UpdateAnimatorParameters();
+        currentSample++;
+    }
+
+    private void ReadVitalSigns()
+    {
+        float ParseNumericValue(string text)
+        {
+            string numericText = Regex.Match(text, @"\d+(\.\d+)?").Value;
+            return float.TryParse(numericText, out float value) ? Mathf.Clamp(value, 0f, 200f) : 0f;
+        }
+
+        heartRate = ParseNumericValue(heartRateText.text);
+        systolicBP = ParseNumericValue(abpSysText.text);
+        diastolicBP = ParseNumericValue(abpDiasText.text);
+        spo2 = ParseNumericValue(spo2Text.text);
+
+      
+    }
+    private float ParseNumericValue(string text)
+    {
+        
+        string numericText = Regex.Match(text, @"\d+(\.\d+)?").Value;
+
+        
+        if (float.TryParse(numericText, out float value))
+        {
+            
+            if (text.Contains("O₂") && value < 10) 
+            {
+                value *= 10; 
+            }
+
+            return Mathf.Clamp(value, 0f, 200f);
+        }
+
+        return 0f;
+    }
+
+    private bool ValidateRRInterval(float rrInterval)
+    {
+        float hr = 60.0f / rrInterval;
+        return hr >= 40 && hr <= 200;
+    }
+
+    private void AdjustAnimatorSpeeds()
+    {
+        Animator[] animators = {
+            leftAtriumAnimator, rightAtriumAnimator, leftVentricleAnimator,
+            rightVentricleAnimator, aortaAnimator, inferiorVenaCavaAnimator,
+            myocardiumAnimator, pulmonaryArterialSystemAnimator
+        };
+
+        foreach (Animator animator in animators)
+        {
+            if (animator != null)
+            {
+                if (heartRate > 100)
+                {
+                    animator.speed = normalSpeed * tachycardiaMultiplier;
+                }
+                else if (heartRate < 60)
+                {
+                    animator.speed = bradycardiaSpeed;
+                }
+                else
+                {
+                    animator.speed = normalSpeed;
+                }
+            }
+        }
+    }
+
+    private void DetectAndTriggerWaves(float rPeakTime)
+    {
+        
+        float pWaveTime = FindWave(rPeakTime, -pWaveWindow, "max");
+        if (pWaveTime > 0 && IsAmplitudeValid(ecgSignal[currentSample]))
+        {
+            
+            leftAtriumAnimator?.SetTrigger("P_Wave");
+        }
+        else
+        {
+            
+            leftAtriumAnimator?.SetTrigger("Fallback_P_Wave");
+        }
+
+        
+        float qWaveTime = FindWave(rPeakTime, -qrsWindow, "min");
+        float sWaveTime = FindWave(rPeakTime, qrsWindow, "min");
+        if (qWaveTime > 0 && sWaveTime > 0 && IsAmplitudeValid(ecgSignal[currentSample]))
+        {
+           
+            leftVentricleAnimator?.SetTrigger("QRS_Complex");
+        }
+        else
+        {
+            
+            leftVentricleAnimator?.SetTrigger("Fallback_QRS_Complex");
+        }
+
+        
+        float tWaveTime = FindWave(rPeakTime, tWaveWindow, "max");
+        if (tWaveTime > 0 && IsAmplitudeValid(ecgSignal[currentSample]))
+        {
+           
+            leftVentricleAnimator?.SetTrigger("T_Wave");
+        }
+        else
+        {
+           
+            leftVentricleAnimator?.SetTrigger("Fallback_T_Wave");
+        }
+
+        
+        if (qWaveTime > 0)
+        {
+            
+            leftAtriumAnimator?.SetTrigger("Atrial_Repolarization");
+        }
+        else
+        {
+            
+            leftAtriumAnimator?.SetTrigger("Fallback_Atrial_Repolarization");
+        }
+    }
+
+    private bool IsAmplitudeValid(float amplitude)
+    {
+        return Mathf.Abs(amplitude) >= minWaveAmplitude;
+    }
+
+    private float FindWave(float referenceTime, float offset, string type)
+    {
+        int startSample = Mathf.Max(0, currentSample + Mathf.RoundToInt(offset * samplingRate));
+        int endSample = Mathf.Min(ecgSignal.Count, startSample + Mathf.RoundToInt(qrsWindow * samplingRate));
+        float extremaValue = type == "max" ? float.MinValue : float.MaxValue;
+        int extremaIndex = -1;
+
+        for (int i = startSample; i < endSample; i++)
+        {
+            if ((type == "max" && ecgSignal[i] > extremaValue) || (type == "min" && ecgSignal[i] < extremaValue))
+            {
+                extremaValue = ecgSignal[i];
+                extremaIndex = i;
+            }
+        }
+
+        return extremaIndex >= 0 ? timeStamps[extremaIndex] : -1f;
+    }
+
+    private void UpdateAnimatorParameters()
+    {
+        float contractionStrength = Mathf.Clamp(systolicBP / 120.0f, 0.5f, 1.5f);
+
+        Animator[] animators = {
+            leftAtriumAnimator, rightAtriumAnimator, leftVentricleAnimator,
+            rightVentricleAnimator, aortaAnimator, inferiorVenaCavaAnimator,
+            myocardiumAnimator, pulmonaryArterialSystemAnimator
+        };
+
+        foreach (Animator animator in animators)
+        {
+            if (animator != null)
+            {
+                animator.SetFloat("ContractionStrength", contractionStrength);
+                animator.SetFloat("HeartRate", heartRate);
+            }
+        }
+    }
+}
